@@ -421,7 +421,7 @@ class CDPTab:
 
 
 class SteamBrowserHook:
-    """Poll Steam's local CEF targets and install the page hook in Big Picture."""
+    """Poll Steam's local CEF targets and install the page hook in Steam UI."""
 
     def __init__(self):
         self._task = None
@@ -429,7 +429,6 @@ class SteamBrowserHook:
         self._tabs = {}
         self._running = False
         self._reported_unavailable = False
-        self._reported_multiple_targets = False
 
     async def start(self):
         if self._task is None:
@@ -461,22 +460,12 @@ class SteamBrowserHook:
                         targets = await response.json()
                     page_targets = {target["id"]: target for target in targets if target.get("type") == "page"}
 
-                    steam_targets = {
+                    steam_ui_targets = {
                         target_id: target for target_id, target in page_targets.items()
                         if target.get("title") == "Steam Big Picture Mode" or
-                        "/routes/steamweb" in target.get("url", "")
+                        "steamloopback.host" in target.get("url", "")
                     }
-                    if len(steam_targets) > 1:
-                        desired_targets = steam_targets
-                        if not self._reported_multiple_targets:
-                            decky.logger.debug(
-                                "SteamGridDB context-menu bridge found multiple Steam Big Picture windows; "
-                                "installing the hook in each."
-                            )
-                            self._reported_multiple_targets = True
-                    else:
-                        desired_targets = steam_targets
-                        self._reported_multiple_targets = False
+                    desired_targets = steam_ui_targets
 
                     for target_id, tab in list(self._tabs.items()):
                         if target_id not in desired_targets or tab.reader_task.done():
