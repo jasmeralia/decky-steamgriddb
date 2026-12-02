@@ -35,7 +35,6 @@ PAGE_HOOK = r'''(() => {
 
   let menuLabel = "Change Artwork...";
   let activeAppId = 0;
-  let activeMenuComponent = null;
   let frontendToken = null;
   let frontendReady = false;
   let pendingNavigationAppId = 0;
@@ -44,12 +43,9 @@ PAGE_HOOK = r'''(() => {
   let menuObserver = null;
   let menuObserverTimeout = 0;
   let menuObserverCheck = 0;
-  let menuPatchRetry = 0;
-  let menuPatchRetryCount = 0;
   let observedMenu = null;
   let disposed = false;
   const wrappedTileProps = new Map();
-  const patchedClasses = new Map();
 
   const getReactProps = (node) => {
     const key = Object.keys(node || {}).find((name) => name.startsWith("__reactProps$"));
@@ -69,14 +65,6 @@ PAGE_HOOK = r'''(() => {
     }
     return 0;
   };
-
-  const isPropertiesElement = (element) => {
-    const onSelected = element?.props?.onSelected;
-    return typeof onSelected === "function" && onSelected.toString().includes("AppProperties");
-  };
-
-  const isArtworkElement = (element) => element?.key === "sgdb-change-artwork" ||
-    element?.props?.className?.includes("sgdb-change-artwork");
 
   const navigateToApp = (appId) => {
     if (disposed) return;
@@ -103,86 +91,45 @@ PAGE_HOOK = r'''(() => {
     channel.postMessage({ type: "navigate", appId, token: frontendToken });
   };
 
-  const makeArtworkElement = (propertiesElement, appId) => ({
-    ...propertiesElement,
-    key: "sgdb-change-artwork",
-    ref: null,
-    props: {
-      ...propertiesElement.props,
-      className: `${propertiesElement.props.className || ""} sgdb-change-artwork`.trim(),
-      onSelected: () => navigateToApp(appId),
-      children: menuLabel,
-    },
+  const getPropertiesRow = (menu) => [...menu.querySelectorAll('[role="menuitem"]')].find((item) => {
+    const text = (item.textContent || "").trim().replace(/\u2026$/, "...");
+    if (text !== "Properties" && text !== "Properties..." && text !== "Properties…") return false;
+    const fiberKey = Object.keys(item).find((name) => name.startsWith("__reactFiber$"));
+    for (let fiber = fiberKey ? item[fiberKey] : null; fiber; fiber = fiber.return) {
+      const props = fiber.memoizedProps || fiber.pendingProps || {};
+      if (typeof props.onSelected === "function" && props.onSelected.toString().includes("AppProperties")) return true;
+    }
+    return true;
   });
 
-  const insertArtworkElement = (node, appId) => {
-    if (Array.isArray(node)) {
-      if (node.some(isArtworkElement)) return { changed: false, value: node };
-      const propertiesIndex = node.findIndex(isPropertiesElement);
-      if (propertiesIndex !== -1) {
-        const updated = [...node];
-        updated.splice(propertiesIndex, 0, makeArtworkElement(node[propertiesIndex], appId));
-        return { changed: true, value: updated };
-      }
-      for (let index = 0; index < node.length; index += 1) {
-        const result = insertArtworkElement(node[index], appId);
-        if (result.changed) {
-          const updated = [...node];
-          updated[index] = result.value;
-          return { changed: true, value: updated };
-        }
-      }
-      return { changed: false, value: node };
-    }
-
-    if (!node || typeof node !== "object" || !node.props) return { changed: false, value: node };
-    if (isArtworkElement(node)) return { changed: false, value: node };
-    if (isPropertiesElement(node)) {
-      return { changed: true, value: [makeArtworkElement(node, appId), node] };
-    }
-
-    const result = insertArtworkElement(node.props.children, appId);
-    if (!result.changed) return { changed: false, value: node };
-    return {
-      changed: true,
-      value: { ...node, props: { ...node.props, children: result.value } },
+  const insertArtworkRow = (menu, appId) => {
+    if (!menu?.isConnected || !appId || menu.querySelector(".sgdb-change-artwork")) return false;
+    const propertiesRow = getPropertiesRow(menu);
+    if (!propertiesRow) return false;
+    const artworkRow = propertiesRow.cloneNode(false);
+    artworkRow.classList.add("sgdb-change-artwork");
+    artworkRow.setAttribute("role", "menuitem");
+    artworkRow.setAttribute("aria-label", menuLabel);
+    artworkRow.setAttribute("tabindex", "0");
+    artworkRow.textContent = menuLabel;
+    const activate = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      navigateToApp(appId);
+      // Close the Steam menu through its own Cancel row after navigation is queued.
+      window.setTimeout(() => {
+        const cancel = [...menu.querySelectorAll('[role="menuitem"]')].find((item) =>
+          (item.textContent || "").trim() === "Cancel"
+        );
+        cancel?.click();
+      }, 0);
     };
-  };
-
-  const injectIntoGameActionRender = (rendered, appId) => insertArtworkElement(rendered, appId).value;
-
-  const patchGameActionComponent = (menu) => {
-    const row = menu?.querySelector('[role="menuitem"]');
-    const fiberKey = row && Object.keys(row).find((name) => name.startsWith("__reactFiber$"));
-    for (let fiber = fiberKey ? row[fiberKey] : null; fiber; fiber = fiber.return) {
-      const props = fiber.memoizedProps || fiber.pendingProps || {};
-      const component = fiber.type;
-      if (typeof component !== "function" || typeof component.prototype?.render !== "function") continue;
-      if (Number(props.overview?.appid) !== activeAppId || !("launchSource" in props) || !("bInGamepadUI" in props)) continue;
-      if (patchedClasses.has(component)) {
-        activeMenuComponent = fiber.stateNode;
-        return true;
-      }
-
-      const originalRender = component.prototype.render;
-      const wrappedRender = function (...args) {
-        const result = originalRender.apply(this, args);
-        const appId = this.props?.overview?.appid;
-        if (!appId) return result;
-        try {
-          return injectIntoGameActionRender(result, appId);
-        } catch (error) {
-          console.warn("[SteamGridDB] Could not add the artwork context-menu item.", error);
-          return result;
-        }
-      };
-      component.prototype.render = wrappedRender;
-      patchedClasses.set(component, { originalRender, wrappedRender });
-      activeMenuComponent = fiber.stateNode;
-      activeMenuComponent?.forceUpdate?.();
-      return true;
-    }
-    return false;
+    artworkRow.addEventListener("click", activate);
+    artworkRow.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") activate(event);
+    });
+    propertiesRow.before(artworkRow);
+    return true;
   };
 
   const stopMenuObservation = () => {
@@ -192,9 +139,6 @@ PAGE_HOOK = r'''(() => {
     menuObserverTimeout = 0;
     window.clearTimeout(menuObserverCheck);
     menuObserverCheck = 0;
-    window.clearTimeout(menuPatchRetry);
-    menuPatchRetry = 0;
-    menuPatchRetryCount = 0;
     observedMenu = null;
   };
 
@@ -212,17 +156,8 @@ PAGE_HOOK = r'''(() => {
     );
     if (menu) {
       observedMenu = menu;
-      if (patchGameActionComponent(menu)) {
-        stopMenuObservation();
-        return;
-      }
+      insertArtworkRow(menu, appId);
     }
-    if (menuPatchRetry || menuPatchRetryCount >= 60) return;
-    menuPatchRetryCount += 1;
-    menuPatchRetry = window.setTimeout(() => {
-      menuPatchRetry = 0;
-      tryPatchGameActionComponent(appId);
-    }, 50);
   };
 
   const watchForGameActionMenu = (appId) => {
@@ -242,7 +177,9 @@ PAGE_HOOK = r'''(() => {
     if (document.documentElement) {
       menuObserver.observe(document.documentElement, { childList: true, subtree: true });
     }
-    menuObserverTimeout = window.setTimeout(stopMenuObservation, 3000);
+    menuObserverTimeout = window.setTimeout(() => {
+      if (!observedMenu?.isConnected) stopMenuObservation();
+    }, 30000);
     tryPatchGameActionComponent(appId);
   };
 
@@ -293,18 +230,15 @@ PAGE_HOOK = r'''(() => {
       if (message.token !== frontendToken) return;
       frontendReady = true;
       menuLabel = message.label;
-      activeMenuComponent?.forceUpdate?.();
       window.clearTimeout(registrationTimer);
       sendPendingNavigation();
     } else if (message.type === "register" && typeof message.token === "string" && message.token.length < 100) {
       frontendToken = message.token;
       frontendReady = false;
       channel.postMessage({ type: "registered", token: frontendToken });
-      activeMenuComponent?.forceUpdate?.();
     } else if (message.type === "unregister" && message.token === frontendToken) {
       frontendToken = null;
       frontendReady = false;
-      activeMenuComponent?.forceUpdate?.();
       requestRegistration();
     }
   };
@@ -333,14 +267,7 @@ PAGE_HOOK = r'''(() => {
         if (node[patch.propsKey] === patch.wrappedProps) node[patch.propsKey] = patch.originalProps;
       }
       wrappedTileProps.clear();
-      for (const [component, patch] of patchedClasses) {
-        if (component.prototype.render === patch.wrappedRender) {
-          component.prototype.render = patch.originalRender;
-        }
-      }
-      patchedClasses.clear();
-      activeMenuComponent?.forceUpdate?.();
-      activeMenuComponent = null;
+      document.querySelectorAll(".sgdb-change-artwork").forEach((row) => row.remove());
       channel.close();
       delete window.__sgdbContextMenuHook;
     },
