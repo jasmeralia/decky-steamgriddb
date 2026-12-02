@@ -467,10 +467,11 @@ class SteamBrowserHook:
                         "/routes/steamweb" in target.get("url", "")
                     }
                     if len(steam_targets) > 1:
-                        desired_targets = {}
+                        desired_targets = steam_targets
                         if not self._reported_multiple_targets:
-                            decky.logger.warning(
-                                "SteamGridDB context-menu bridge disabled: multiple Steam Big Picture windows are open."
+                            decky.logger.debug(
+                                "SteamGridDB context-menu bridge found multiple Steam Big Picture windows; "
+                                "installing the hook in each."
                             )
                             self._reported_multiple_targets = True
                     else:
