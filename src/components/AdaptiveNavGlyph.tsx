@@ -32,7 +32,7 @@ if (!glyphModules) {
   glyphModules = Array.from(glyphModulesOld).flatMap((mod) => Object.values(mod));
 }
 
-const AdaptiveNavGlyph = Object.values(glyphModules).find((mod: Module) => {
+const adaptiveNavGlyph = Object.values(glyphModules).find((mod: Module) => {
   if (typeof mod?.type !== 'function') return false;
 
   try {
@@ -51,6 +51,10 @@ const AdaptiveNavGlyph = Object.values(glyphModules).find((mod: Module) => {
   } catch {
     return false;
   }
-}) as React.ComponentType<AdaptiveNavGlyphProps>;
+}) as React.ComponentType<AdaptiveNavGlyphProps> | undefined;
+
+// Steam's internal glyph module can disappear or change shape between client
+// builds. The glyph is decorative; returning null keeps plugin pages usable.
+const AdaptiveNavGlyph: React.ComponentType<AdaptiveNavGlyphProps> = adaptiveNavGlyph ?? (() => null);
 
 export default AdaptiveNavGlyph;
