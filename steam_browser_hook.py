@@ -34,18 +34,13 @@ PAGE_HOOK = r'''(() => {
   if (!channel) return;
 
   let menuLabel = "Change Artwork...";
-  let activeAppId = 0;
   let frontendToken = null;
   let frontendReady = false;
   let pendingNavigationAppId = 0;
   let pendingNavigationTimer = 0;
-  let insertionTimer = 0;
   let menuObserver = null;
-  let menuObserverTimeout = 0;
-  let menuObserverCheck = 0;
-  let observedMenu = null;
+  let menuScanScheduled = false;
   let disposed = false;
-  const wrappedTileProps = new Map();
 
   const getReactProps = (node) => {
     const key = Object.keys(node || {}).find((name) => name.startsWith("__reactProps$"));
@@ -132,97 +127,27 @@ PAGE_HOOK = r'''(() => {
     return true;
   };
 
-  const stopMenuObservation = () => {
-    menuObserver?.disconnect();
-    menuObserver = null;
-    window.clearTimeout(menuObserverTimeout);
-    menuObserverTimeout = 0;
-    window.clearTimeout(menuObserverCheck);
-    menuObserverCheck = 0;
-    observedMenu = null;
-  };
-
-  const tryPatchGameActionComponent = (appId) => {
+  const scanGameActionMenus = () => {
+    menuScanScheduled = false;
     if (disposed) return;
-    activeAppId = appId;
-    if (observedMenu && !document.contains(observedMenu)) {
-      stopMenuObservation();
-      return;
-    }
-    const menu = [...document.querySelectorAll('[role="menu"]')].find((candidate) =>
-      [...candidate.querySelectorAll('[role="menuitem"]')].some((item) =>
-        typeof getReactProps(item)?.onClick === "function"
-      )
-    );
-    if (menu) {
-      observedMenu = menu;
-      insertArtworkRow(menu, appId);
+    for (const menu of document.querySelectorAll('[role="menu"]')) {
+      if (menu.querySelector(".sgdb-change-artwork")) continue;
+      const propertiesRow = getPropertiesRow(menu);
+      if (!propertiesRow) continue;
+      const appId = getAppId(propertiesRow);
+      if (appId) insertArtworkRow(menu, appId);
     }
   };
 
-  const watchForGameActionMenu = (appId) => {
-    stopMenuObservation();
-    activeAppId = appId;
-    menuObserver = new MutationObserver(() => {
-      if (observedMenu && !document.contains(observedMenu)) {
-        stopMenuObservation();
-        return;
-      }
-      if (menuObserverCheck) return;
-      menuObserverCheck = window.setTimeout(() => {
-        menuObserverCheck = 0;
-        tryPatchGameActionComponent(activeAppId);
-      }, 0);
-    });
-    if (document.documentElement) {
-      menuObserver.observe(document.documentElement, { childList: true, subtree: true });
-    }
-    menuObserverTimeout = window.setTimeout(() => {
-      if (!observedMenu?.isConnected) stopMenuObservation();
-    }, 30000);
-    tryPatchGameActionComponent(appId);
-  };
-
-  const isGameArtworkHandler = (handler) => {
-    if (typeof handler !== "function") return false;
-    const source = handler.toString();
-    return source.includes("GetAssetImage") && source.includes("ChangeArtwork") &&
-      source.includes("launchSource");
-  };
-
-  const onContextMenuCapture = (event) => {
-    const path = typeof event.composedPath === "function"
-      ? event.composedPath()
-      : (() => { const nodes = []; for (let node = event.target; node; node = node.parentElement) nodes.push(node); return nodes; })();
-
-    for (const node of path) {
-      if (!(node instanceof HTMLElement)) continue;
-      const props = getReactProps(node);
-      const handler = props?.onContextMenu;
-      if (!isGameArtworkHandler(handler)) continue;
-      const appId = getAppId(node);
-      if (!appId) continue;
-
-      if (!handler.__sgdbContextMenuWrapped) {
-        const wrapped = function (...args) {
-          if (disposed) return handler.apply(this, args);
-          activeAppId = appId;
-          const result = handler.apply(this, args);
-          window.clearTimeout(insertionTimer);
-          insertionTimer = window.setTimeout(() => watchForGameActionMenu(appId), 0);
-          return result;
-        };
-        wrapped.__sgdbContextMenuWrapped = true;
-        const propsKey = Object.keys(node).find((name) => name.startsWith("__reactProps$"));
-        if (propsKey) {
-          const wrappedProps = { ...props, onContextMenu: wrapped };
-          node[propsKey] = wrappedProps;
-          wrappedTileProps.set(node, { propsKey, originalProps: props, wrappedProps });
-        }
-      }
-      return;
-    }
-  };
+  menuObserver = new MutationObserver(() => {
+    if (menuScanScheduled || disposed) return;
+    menuScanScheduled = true;
+    window.setTimeout(scanGameActionMenus, 0);
+  });
+  if (document.documentElement) {
+    menuObserver.observe(document.documentElement, { childList: true, subtree: true });
+  }
+  scanGameActionMenus();
 
   const onChannelMessage = (event) => {
     const message = event.data || {};
@@ -252,21 +177,14 @@ PAGE_HOOK = r'''(() => {
   let registrationTimer = 0;
 
   channel.addEventListener("message", onChannelMessage);
-  document.addEventListener("contextmenu", onContextMenuCapture, true);
   window.__sgdbContextMenuHook = {
     cleanup() {
       disposed = true;
-      document.removeEventListener("contextmenu", onContextMenuCapture, true);
       channel.removeEventListener("message", onChannelMessage);
-      window.clearTimeout(insertionTimer);
       window.clearTimeout(registrationTimer);
       window.clearTimeout(pendingNavigationTimer);
-      stopMenuObservation();
+      menuObserver?.disconnect();
       pendingNavigationAppId = 0;
-      for (const [node, patch] of wrappedTileProps) {
-        if (node[patch.propsKey] === patch.wrappedProps) node[patch.propsKey] = patch.originalProps;
-      }
-      wrappedTileProps.clear();
       document.querySelectorAll(".sgdb-change-artwork").forEach((row) => row.remove());
       channel.close();
       delete window.__sgdbContextMenuHook;
